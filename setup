@@ -1,0 +1,126 @@
+#!/bin/bash
+# HyperX Cloud Alpha 2 Dock: one-time setup, and full removal.
+# ONLY for the HyperX Cloud Alpha 2 Wireless base station (USB 03f0:08be).
+#
+#   bash setup            install the udev rule (sudo) and the hyperx-ring user service
+#   bash setup --remove   undo both, take back the device access already granted, restore the dock's own colours
+#
+# Every privileged command is printed before it runs. Nothing else on the system is touched.
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+tool="$here/bin/hyperx-ring"
+rule=/etc/udev/rules.d/70-hyperx-cloud-alpha2-dock.rules
+rule_text='SUBSYSTEM=="hidraw", ATTRS{idVendor}=="03f0", ATTRS{idProduct}=="08be", TAG+="uaccess"'
+unit_dir="$HOME/.config/systemd/user"
+unit="$unit_dir/hyperx-ring.service"
+
+say() { printf '\n\033[1m%s\033[0m\n' "$*"; }
+run() { printf '  + %s\n' "$*"; "$@"; }
+pause() { [[ -t 0 ]] && read -rp $'\nPress Enter to close. ' _ || true; }
+
+# hidraw nodes of the base station's controller (03f0:08be), all interfaces.
+nodes() {
+  for d in /sys/class/hidraw/hidraw*; do
+    grep -qi '^HID_ID=.*:000003F0:000008BE$' "$d/device/uevent" 2>/dev/null && echo "/dev/${d##*/}"
+  done
+  return 0
+}
+
+install() {
+  say "HyperX Cloud Alpha 2 Dock setup (for the HyperX Cloud Alpha 2 Wireless base station only)"
+  command -v python3 >/dev/null || { echo "python3 is required."; exit 1; }
+  [[ -n $(nodes) ]] || echo "Note: no Cloud Alpha 2 Wireless base station (03f0:08be) is plugged in right now. Setup continues; it will be picked up when it appears."
+
+  say "1/2  udev rule: lets the person at the desk (not every account) talk to the base station's controller"
+  if [[ -f $rule ]] && grep -qxF "$rule_text" "$rule"; then
+    echo "  already installed: $rule"
+  else
+    echo "  $rule_text"
+    printf '%s\n' "$rule_text" | run sudo tee "$rule" >/dev/null
+    run sudo udevadm control --reload
+    run sudo udevadm trigger --subsystem-match=hidraw --action=change
+  fi
+
+  say "2/2  user service: keeps the ring colour held (the dock falls back to its rainbow without it)"
+  mkdir -p "$unit_dir"
+  cat > "$unit" <<EOF
+[Unit]
+Description=HyperX Cloud Alpha 2 Wireless base station lighting (hyperx-ring)
+After=graphical-session.target
+
+[Service]
+ExecStart=/usr/bin/python3 "$tool" daemon
+Restart=on-failure
+RestartSec=5
+Nice=10
+
+[Install]
+WantedBy=default.target
+EOF
+  echo "  wrote $unit"
+  run systemctl --user daemon-reload
+  run systemctl --user enable --now hyperx-ring.service
+
+  say "Done"
+  python3 "$tool" status
+  echo "Open the HyperX Dock widget in the bar to pick colours."
+}
+
+remove() {
+  say "Removing HyperX Cloud Alpha 2 Dock setup"
+
+  # Put the dock's own look back through the running service, without losing the saved colours: they are
+  # copied aside first and restored once the service has stopped, so a later reinstall comes back as before.
+  local state="$HOME/.config/hyperx-ring/state" saved=""
+  if systemctl --user is-active --quiet hyperx-ring.service && [[ -n $(nodes) ]]; then
+    echo "  restoring the dock's own button colours and ring rainbow"
+    [[ -f $state ]] && saved=$(mktemp) && cp "$state" "$saved"
+    python3 "$tool" buttons default >/dev/null
+    python3 "$tool" button-brightness 100 >/dev/null
+    python3 "$tool" brightness 255 >/dev/null
+    python3 "$tool" rainbow >/dev/null
+    sleep 2   # let the running service send them before it stops
+  fi
+
+  if [[ -f $unit ]] || systemctl --user is-enabled --quiet hyperx-ring.service 2>/dev/null; then
+    run systemctl --user disable --now hyperx-ring.service || true
+    run rm -f "$unit"
+    run systemctl --user daemon-reload
+  else
+    echo "  user service: not installed"
+  fi
+  if [[ -n $saved ]]; then mv "$saved" "$state"; fi
+
+  if [[ -f $rule ]]; then
+    run sudo rm -f "$rule"
+    run sudo udevadm control --reload
+  else
+    echo "  udev rule: not installed"
+  fi
+
+  # Removing the rule does not take back access already granted: the ACL on the existing nodes stays until the
+  # device is re-created. Clear it now (or unplug and replug the base station).
+  local granted=()
+  for n in $(nodes); do
+    getfacl -p "$n" 2>/dev/null | grep -q '^user:[^:]' && granted+=("$n")
+  done
+  if ((${#granted[@]})); then
+    run sudo setfacl -b "${granted[@]}"
+  fi
+  for n in $(nodes); do
+    if getfacl -p "$n" 2>/dev/null | grep -q '^user:[^:]'; then echo "  WARNING: $n still has a named-user ACL"; fi
+  done
+
+  say "Removed"
+  echo "Your saved colours are in ~/.config/hyperx-ring (delete it if you don't want them):"
+  echo "  rm -r ~/.config/hyperx-ring"
+  echo "To remove the widget itself:"
+  echo "  omarchy plugin remove io.github.takatakatakatak.hyperx-dock"
+}
+
+case "${1:-}" in
+  "") install; pause ;;
+  --remove) remove; pause ;;
+  *) echo "usage: bash setup [--remove]"; exit 2 ;;
+esac
