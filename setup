@@ -11,7 +11,11 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 tool="$here/bin/hyperx-ring"
 rule=/etc/udev/rules.d/70-hyperx-cloud-alpha2-dock.rules
-rule_text='SUBSYSTEM=="hidraw", ATTRS{idVendor}=="03f0", ATTRS{idProduct}=="08be", TAG+="uaccess"'
+# Only interface 2 (lighting/vendor channel). Interfaces 1 and 3 carry the dock's own button presses and stay root-only.
+# usb_id is imported in its own line so the interface number is known when the second line is matched.
+rule_text='# HyperX Cloud Alpha 2 Wireless base station: lighting interface of the controller only (omarchy-hyperx-alpha2-dock)
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="03f0", ATTRS{idProduct}=="08be", IMPORT{builtin}="usb_id"
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="03f0", ATTRS{idProduct}=="08be", ENV{ID_USB_INTERFACE_NUM}=="02", TAG+="uaccess"'
 unit_dir="$HOME/.config/systemd/user"
 unit="$unit_dir/hyperx-ring.service"
 
@@ -32,11 +36,11 @@ install() {
   command -v python3 >/dev/null || { echo "python3 is required."; exit 1; }
   [[ -n $(nodes) ]] || echo "Note: no Cloud Alpha 2 Wireless base station (03f0:08be) is plugged in right now. Setup continues; it will be picked up when it appears."
 
-  say "1/2  udev rule: lets the person at the desk (not every account) talk to the base station's controller"
-  if [[ -f $rule ]] && grep -qxF "$rule_text" "$rule"; then
+  say "1/2  udev rule: lets the person at the desk (not every account) use the base station's lighting interface"
+  if [[ -f $rule ]] && [[ $(cat "$rule") == "$rule_text" ]]; then
     echo "  already installed: $rule"
   else
-    echo "  $rule_text"
+    sed 's/^/  /' <<<"$rule_text"
     printf '%s\n' "$rule_text" | run sudo tee "$rule" >/dev/null
     run sudo udevadm control --reload
     run sudo udevadm trigger --subsystem-match=hidraw --action=change

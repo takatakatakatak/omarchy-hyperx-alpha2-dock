@@ -52,16 +52,19 @@ bash ~/.config/omarchy/plugins/io.github.takatakatakatak.hyperx-dock/setup
 
 Setup prints every command before running it. It does two things:
 
-1. **A udev rule** (needs `sudo`), so you can talk to the base station's controller without root:
+1. **A udev rule** (needs `sudo`), so you can use the base station's lighting interface without root:
 
    ```
    /etc/udev/rules.d/70-hyperx-cloud-alpha2-dock.rules
-   SUBSYSTEM=="hidraw", ATTRS{idVendor}=="03f0", ATTRS{idProduct}=="08be", TAG+="uaccess"
+   SUBSYSTEM=="hidraw", ATTRS{idVendor}=="03f0", ATTRS{idProduct}=="08be", IMPORT{builtin}="usb_id"
+   SUBSYSTEM=="hidraw", ATTRS{idVendor}=="03f0", ATTRS{idProduct}=="08be", ENV{ID_USB_INTERFACE_NUM}=="02", TAG+="uaccess"
    ```
 
    `uaccess` grants access only to the person logged in at the desk, not every account (unlike `MODE="0666"`).
-   It covers only the controller (`08be`), not the audio device. The `70-` prefix must stay: it has to sort before
-   `73-seat-late.rules`.
+   It covers only **interface 2** of the controller (`08be`), the lighting channel. The controller's other
+   interfaces, which carry the dock's own button presses, and the audio device stay root-only. The first line
+   only loads udev's `usb_id` helper so the interface number is known. The `70-` prefix must stay: it has to sort
+   before `73-seat-late.rules`.
 
 2. **A user service**, `~/.config/systemd/user/hyperx-ring.service`, started now and at every login. It runs
    `bin/hyperx-ring daemon` from the plugin folder, so plugin updates update it too.

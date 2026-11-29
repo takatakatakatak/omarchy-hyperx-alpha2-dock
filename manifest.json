@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "io.github.takatakatakatak.hyperx-dock",
   "name": "HyperX Cloud Alpha 2 Dock",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "takatakatakatak",
   "license": "MIT",
   "description": "Light ring and button colours for the HyperX Cloud Alpha 2 Wireless base station ONLY (USB 03f0:08be), without NGENUITY. Hidden when that base station is not plugged in.",
