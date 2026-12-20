@@ -26,7 +26,7 @@ The button colours are stored on the dock, so they are sent once (on start, reco
 Settings: ~/.config/hyperx-ring/state. Protocol notes: PROTOCOL.md in
 https://github.com/takatakatakatak/omarchy-hyperx-alpha2-dock
 """
-import glob, os, re, sys, time
+import contextlib, fcntl, glob, os, re, sys, time
 
 STATE = os.path.expanduser('~/.config/hyperx-ring/state')
 DEFAULTS = {'colour': 'ff0000', 'buttons': 'off', 'brightness': '255', 'button_brightness': '100'}
@@ -109,14 +109,59 @@ BLOCK = {'mic_mute': (0, 0, 1), 'mic_volume': (1, 0, 20), 'sidetone': (4, 0, 1),
          'chat_raw': (8, 0x7B, 0x85), 'headphones_on': (9, 0, 1), 'volume': (10, 0, 20), 'eq': (11, 1, 3)}
 
 
-def query(fd, packet, reply, timeout=0.8):
-    """Send one packet; return the first input report starting with `reply` (other readers' traffic is skipped)."""
+# The dock's own change events, fb <id> <value>: id -> (block index, value as the block stores it).
+EVENTS = {0x0D: (0, lambda v: v),          # mic mute, 01 = muted
+          0x10: (1, lambda v: v),          # mic volume
+          0x0E: (4, lambda v: 1 - v),      # mic monitoring, 01 = off
+          0x1D: (5, lambda v: v),          # mic monitoring level
+          0x17: (8, lambda v: v),          # game/chat (raw 7b..85)
+          0x18: (9, lambda v: 1 - v),      # headphone mute, 01 = muted
+          0x19: (10, lambda v: v),         # volume
+          0x1A: (11, lambda v: v)}         # EQ preset
+
+LOCK = os.path.join(os.environ.get('XDG_RUNTIME_DIR') or os.path.expanduser('~/.cache'), 'hyperx-ring-audio.lock')
+
+
+@contextlib.contextmanager
+def audio_transaction(timeout=5.0):
+    """One audio read or read-modify-write at a time, across every hyperx-ring process (the panel may start several)."""
+    os.makedirs(os.path.dirname(LOCK), exist_ok=True)
+    with open(LOCK, 'a') as f:
+        end = time.time() + timeout
+        while True:
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.time() > end: raise OSError('another audio change is still running')
+                time.sleep(0.05)
+        try:
+            yield
+        finally:
+            fcntl.flock(f, fcntl.LOCK_UN)
+
+
+def query(fd, packet, reply, timeout=0.8, events=None):
+    """Send one packet; return the first input report that matches `reply` (a byte prefix, or a test function).
+    Every reader of the node sees every report (the service's lighting ACKs too), so others are skipped.
+    If `events` is a list, the dock's own change events (fb ..) seen meanwhile are appended to it.
+    Reports already waiting are dropped first: they answer earlier requests, possibly another process's (a 61 02
+    from before someone else's write would otherwise be taken as the current block)."""
+    try:
+        while True:
+            r = os.read(fd, 64)
+            if not r: break
+            if events is not None and r[:1] == b'\xfb' and len(r) >= 3: events.append(bytes(r[:4]))
+    except BlockingIOError:
+        pass
     os.write(fd, pkt(*packet))
+    match = reply if callable(reply) else (lambda r: r[:len(reply)] == bytes(reply))
     end = time.time() + timeout
     while time.time() < end:
         try:
             r = os.read(fd, 64)
-            if r[:len(reply)] == bytes(reply): return r
+            if events is not None and r[:1] == b'\xfb' and len(r) >= 3: events.append(bytes(r[:4]))
+            if match(r): return r
         except BlockingIOError:
             time.sleep(0.01)
     return None
@@ -144,15 +189,34 @@ def audio_state(fd):
     return out
 
 
+def is_60_01_ack(r):
+    return len(r) >= 16 and r[0] == 0xFF and r[14:16] == b'\x60\x01'
+
+
 def audio_set(fd, changes):
+    """Read-modify-write of the audio block. Call inside audio_transaction(). If the dock reports a change of its own
+    (knob or key) while the block is being written, the write may have undone it: put that value back and write again."""
     b = read_block(fd)
     if b is None: raise OSError('no reply to 60 02')
+    mine = set()
     for k, v in changes.items():
-        if k == 'chat': b[8] = 0x80 + v
-        elif k == 'headphone_mute': b[9] = 1 - v
-        else: b[BLOCK[k][0]] = v
-    ack = query(fd, (0x60, 0x01, *b), (0xFF,))
-    if not ack or ack[1] != 1 or ack[14:16] != b'\x60\x01': raise OSError('dock did not accept 60 01')
+        if k == 'chat': i, b[8] = 8, 0x80 + v
+        elif k == 'headphone_mute': i, b[9] = 9, 1 - v
+        else: i = BLOCK[k][0]; b[i] = v
+        mine.add(i)
+    ranges = {i: (lo, hi) for i, lo, hi in BLOCK.values()}
+    for _ in range(3):
+        events = []
+        ack = query(fd, (0x60, 0x01, *b), is_60_01_ack, events=events)
+        if not ack or ack[1] != 1: raise OSError('dock did not accept 60 01')
+        missed = {}
+        for e in events:
+            if e[1] in EVENTS:
+                i, conv = EVENTS[e[1]]
+                v = conv(e[2])
+                if i not in mine and ranges[i][0] <= v <= ranges[i][1] and b[i] != v: missed[i] = v
+        if not missed: break
+        for i, v in missed.items(): b[i] = v
     time.sleep(0.15)
     return audio_state(fd)
 
@@ -251,7 +315,8 @@ def main():
         import json
         fd = open_dock()
         try:
-            st = audio_state(fd)
+            with audio_transaction():
+                st = audio_state(fd)
         except (OSError, ValueError) as e:
             st = {'error': str(e)}
         os.close(fd)
@@ -261,7 +326,8 @@ def main():
         changes = parse_changes(a[1:])
         fd = open_dock()
         try:
-            st = audio_set(fd, changes)
+            with audio_transaction():
+                st = audio_set(fd, changes)
         except (OSError, ValueError) as e:
             sys.exit(f'not changed: {e}')
         finally:

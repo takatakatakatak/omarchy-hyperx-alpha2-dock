@@ -119,23 +119,57 @@ Panel {
     triggeredOnStart: true
     onTriggered: root.refreshAudio()
   }
-  Timer { id: audioSoon; interval: 600; onTriggered: root.refreshAudio() }
-
-  // One audio change at a time: hyperx-ring reads the block, changes the value(s), writes it back, re-reads.
+  // Audio changes go to the dock one at a time, and the panel shows only what the dock confirms: hyperx-ring takes
+  // a lock (so no two changes can interleave), reads the block, changes the value, writes it back and re-reads,
+  // and its JSON output is the dock's confirmed state. A toggle shows as pending until then, never as done early.
   // Values are bounded here and again by the tool before anything reaches the dock.
+  property var audioQueue: []           // [{ key, value }], newest value per key
+  property string audioPending: ""      // the key being written now
+  function audioBusy(key) {
+    if (audioPending === key) return true
+    for (var i = 0; i < audioQueue.length; i++) if (audioQueue[i].key === key) return true
+    return false
+  }
+
   function setAudio(key, value) {
     var limits = { mic_mute: [0, 1], mic_volume: [0, 20], sidetone: [0, 1], sidetone_level: [0, 20],
                    chat: [-5, 5], headphone_mute: [0, 1], volume: [0, 20] }
     if (!limits[key]) return
     var v = Math.round(Number(value))
     if (isNaN(v) || v < limits[key][0] || v > limits[key][1]) return
-    Quickshell.execDetached(["python3", root.tool, "audio-set", key + "=" + v])
-    audioSoon.restart()
+    var q = audioQueue.filter(function (e) { return e.key !== key })
+    q.push({ key: key, value: v })
+    audioQueue = q
+    pumpAudio()
   }
 
-  function toggleMicMute() { micMute = !micMute; setAudio("mic_mute", micMute ? 1 : 0) }
-  function toggleHeadphoneMute() { headphoneMute = !headphoneMute; setAudio("headphone_mute", headphoneMute ? 1 : 0) }
-  function toggleMonitor() { monitorOn = !monitorOn; setAudio("sidetone", monitorOn ? 1 : 0) }
+  function pumpAudio() {
+    if (audioWriter.running || audioQueue.length === 0) return
+    var next = audioQueue[0]
+    audioQueue = audioQueue.slice(1)
+    audioPending = next.key
+    audioWriter.command = ["python3", root.tool, "audio-set", next.key + "=" + next.value]
+    audioWriter.running = true
+  }
+
+  Process {
+    id: audioWriter
+    // audio-set prints the dock's state as re-read after the write; nothing on stdout means nothing changed.
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: if (String(text || "").trim() !== "") root.parseAudio(text)
+    }
+    onExited: function(code) {
+      root.audioPending = ""
+      if (code !== 0) root.refreshAudio()     // refused or not confirmed: show what the dock really has
+      Qt.callLater(root.pumpAudio)
+    }
+  }
+
+  // Toggles flip the dock's confirmed value, and wait for the dock before they can be pressed again.
+  function toggleMicMute() { if (!audioBusy("mic_mute")) setAudio("mic_mute", micMute ? 0 : 1) }
+  function toggleHeadphoneMute() { if (!audioBusy("headphone_mute")) setAudio("headphone_mute", headphoneMute ? 0 : 1) }
+  function toggleMonitor() { if (!audioBusy("sidetone")) setAudio("sidetone", monitorOn ? 0 : 1) }
 
   // Play/pause: straight to the desktop's media player over MPRIS (what the dock's green key does via the PC).
   function mediaPlayer() {
@@ -534,6 +568,7 @@ Panel {
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
                 checked: root.monitorOn
+                busy: root.audioBusy("sidetone")
                 foreground: root.fg
                 onToggled: root.toggleMonitor()
               }
@@ -708,6 +743,7 @@ Panel {
           textFormat: Text.PlainText
           text: root.micMute ? "󰍭" : "󰍬"
           color: root.micMute ? "#ff3b30" : "#d6d6d6"
+          opacity: root.audioBusy("mic_mute") ? 0.4 : 1    // waiting for the dock to confirm
           font.family: root.fontFamily
           font.pixelSize: Style.font.display
         }
@@ -769,7 +805,8 @@ Panel {
       height: Style.space(42)
       radius: Style.space(6)
       color: key.tint
-      opacity: keyMouse.containsMouse || key.selected || key.lit ? 1 : 0.82
+      opacity: key.keyId === "mute" && root.audioBusy("headphone_mute") ? 0.5
+               : keyMouse.containsMouse || key.selected || key.lit ? 1 : 0.82
       border.width: key.selected || key.lit ? Style.space(2) : 0
       border.color: key.lit ? "#ff3b30" : "#ffffff"
       Behavior on color { ColorAnimation { duration: Style.duration(160) } }

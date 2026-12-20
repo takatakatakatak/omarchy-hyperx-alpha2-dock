@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "io.github.takatakatakatak.hyperx-dock",
   "name": "HyperX Cloud Alpha 2 Dock",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "author": "takatakatakatak",
   "license": "MIT",
   "description": "Dock controls and lighting for the HyperX Cloud Alpha 2 Wireless base station ONLY (USB 03f0:08be), without NGENUITY: a labelled drawing of the dock with volume, mic mute, mic volume, mic monitoring, game/chat, headphone mute and play/pause, plus ring and button colours. Hidden when that base station is not plugged in.",
