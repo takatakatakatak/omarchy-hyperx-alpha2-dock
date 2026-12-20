@@ -52,6 +52,35 @@ This is NGENUITY's lighting brightness slider. It does **not** affect the button
 - Button brightness is the colour value itself: send a dimmer colour.
 - NGENUITY's default colours: `3c0a5a 001ec8 18fff0 c81400 f7ad00 3cdc14`.
 
+## Audio settings (stored on the base station)
+
+    60 02                      read  -> 61 02 5a 00 <12-byte block> …
+    60 01 + 12-byte block      write the whole block (NGENUITY 3.3.1's exact format)
+
+| Block byte | Reply byte | Setting | Range |
+|---|---|---|---|
+| 0 | 4 | mic mute | 0/1 |
+| 1 | 5 | mic volume | 0-20 |
+| 4 | 8 | mic monitoring (sidetone) on | 0/1 |
+| 5 | 9 | mic monitoring level | 0-20 |
+| 8 | 12 | game/chat balance | `7b` all game … `80` centre … `85` all chat |
+| 9 | 13 | headphones on (0 = muted) | 0/1 |
+| 10 | 14 | headset volume | 0-20 |
+| 11 | 15 | hardware EQ preset | 1-3 (no audible effect on Linux in testing) |
+
+Ranges were measured by turning the dock's own knob to its limits. Write the block back read-modify-write: bytes 2, 3,
+6 and 7 are unknown and must be preserved.
+
+The dock reports every change made on the hardware as an unsolicited event `fb <id> <value>`:
+`0d` mic mute, `0e` mic monitoring on/off (01 = off), `10` mic volume, `13` battery %, `17` game/chat,
+`18` headphone mute (01 = muted), `19` volume, `1a` EQ preset, `1d` mic monitoring level (followed by its maximum, `14`).
+
+## The dock's keys
+
+The six keys mostly switch what the knob adjusts; the knob's LED ring then shows the level, and the mode times out.
+Top-left: mic volume. Top-middle: game/chat (hold = centre). Top-right: mic monitoring level (hold = on/off).
+Bottom-left: headphone mute. Bottom-middle: EQ preset. Bottom-right: play/pause. Knob: volume; press = mic mute.
+
 ## Other commands seen
 
 | Packet | Reply | Meaning |
@@ -59,7 +88,8 @@ This is NGENUITY's lighting brightness slider. It does **not** affect the button
 | `10 01` | `11 01 <serial> …` | identity query (NGENUITY's first command) |
 | `52 01` | `53 01 <0/1>` | headset connected |
 | `50 02` | `51 02 <battery %> …` | battery |
-| `60 02` | `61 02 …` | audio settings block (see [HeadsetControl](https://github.com/Sapd/HeadsetControl)); reply byte 4 = mic mute (01 muted) |
+| `60 02` | `61 02 …` | audio settings block (see above, and [HeadsetControl](https://github.com/Sapd/HeadsetControl)) |
+| `62 02` / `62 01 <v>` | `63 02 <v>` | unknown flag (NGENUITY 3.3.1 writes 00 then 01 when switching the active sound device) |
 | `20 04` | `21 04 …` | button-function table (read) |
 | `66 02 <n> …` | `67 02 …` | equaliser pages (read) |
 

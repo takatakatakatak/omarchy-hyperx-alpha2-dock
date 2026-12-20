@@ -11,7 +11,14 @@ protocols; this looks for that exact device and does nothing without it.
   hyperx-ring brightness N           ring brightness 0-255 (does not affect the buttons)
   hyperx-ring button-brightness P    button brightness 0-100 %
   hyperx-ring status [--json]        saved settings and whether the dock is found
+  hyperx-ring audio [--json]         headset connection, battery and audio settings (read only)
+  hyperx-ring audio-set KEY=VALUE…   change audio settings, e.g. audio-set mic_volume=19 sidetone=1
+                                     keys: mic_mute 0/1, mic_volume 0-20, sidetone 0/1, sidetone_level 0-20,
+                                     chat -5..5 (-5 all game, 0 centre, 5 all chat), headphone_mute 0/1, volume 0-20
   hyperx-ring daemon                 the loop, run by the hyperx-ring user service (see ../setup)
+
+Audio settings live on the dock in one 12-byte block. audio-set does what NGENUITY does: read the block (60 02),
+change only the requested values, write the whole block back (60 01), then read it again to check.
 
 How it works: the dock has no "set colour" command for the ring. NGENUITY streams per-LED frames, and when they
 stop the dock falls back to its onboard rainbow after ~1-2 s, so the daemon resends the frame every 0.4 s.
@@ -95,6 +102,86 @@ def drain(fd):
         pass
 
 
+# ---- audio settings -------------------------------------------------------------------------------------------
+# The 12-byte block is bytes 4-15 of the 61 02 reply, and exactly what 60 01 takes (decoded from NGENUITY 3.3.1).
+# name: (block index, min, max). Ranges measured on the dock's own knob: every level is 0-20.
+BLOCK = {'mic_mute': (0, 0, 1), 'mic_volume': (1, 0, 20), 'sidetone': (4, 0, 1), 'sidetone_level': (5, 0, 20),
+         'chat_raw': (8, 0x7B, 0x85), 'headphones_on': (9, 0, 1), 'volume': (10, 0, 20), 'eq': (11, 1, 3)}
+
+
+def query(fd, packet, reply, timeout=0.8):
+    """Send one packet; return the first input report starting with `reply` (other readers' traffic is skipped)."""
+    os.write(fd, pkt(*packet))
+    end = time.time() + timeout
+    while time.time() < end:
+        try:
+            r = os.read(fd, 64)
+            if r[:len(reply)] == bytes(reply): return r
+        except BlockingIOError:
+            time.sleep(0.01)
+    return None
+
+
+def read_block(fd):
+    r = query(fd, (0x60, 0x02), (0x61, 0x02))
+    if not r: return None
+    b = bytearray(r[4:16])
+    for name, (i, lo, hi) in BLOCK.items():       # refuse to work from a block that doesn't look like one
+        if not lo <= b[i] <= hi: raise ValueError(f'unexpected {name}={b[i]:#04x} in {r[:16].hex(" ")}')
+    return b
+
+
+def audio_state(fd):
+    out = {'connected': None, 'battery': None, 'charging': None}
+    r = query(fd, (0x52, 0x01), (0x53, 0x01))
+    if r: out['connected'] = r[2] == 1
+    r = query(fd, (0x50, 0x02), (0x51, 0x02), 0.5)
+    if r and r[2] <= 100: out['battery'], out['charging'] = r[2], r[3] == 1
+    b = read_block(fd)
+    if b is None: return out
+    out.update({'mic_mute': b[0], 'mic_volume': b[1], 'sidetone': b[4], 'sidetone_level': b[5],
+                'chat': b[8] - 0x80, 'headphone_mute': 1 - b[9], 'volume': b[10], 'eq': b[11]})
+    return out
+
+
+def audio_set(fd, changes):
+    b = read_block(fd)
+    if b is None: raise OSError('no reply to 60 02')
+    for k, v in changes.items():
+        if k == 'chat': b[8] = 0x80 + v
+        elif k == 'headphone_mute': b[9] = 1 - v
+        else: b[BLOCK[k][0]] = v
+    ack = query(fd, (0x60, 0x01, *b), (0xFF,))
+    if not ack or ack[1] != 1 or ack[14:16] != b'\x60\x01': raise OSError('dock did not accept 60 01')
+    time.sleep(0.15)
+    return audio_state(fd)
+
+
+SETTABLE = {'mic_mute': (0, 1), 'mic_volume': (0, 20), 'sidetone': (0, 1), 'sidetone_level': (0, 20),
+            'chat': (-5, 5), 'headphone_mute': (0, 1), 'volume': (0, 20)}
+
+
+def parse_changes(args):
+    changes = {}
+    for a in args:
+        k, _, v = a.partition('=')
+        if k not in SETTABLE or not re.fullmatch(r'-?\d+', v): sys.exit(f'bad setting {a!r} (see --help)')
+        lo, hi = SETTABLE[k]
+        if not lo <= int(v) <= hi: sys.exit(f'{k} must be {lo}..{hi}')
+        changes[k] = int(v)
+    if not changes: sys.exit('nothing to set (see --help)')
+    return changes
+
+
+def open_dock():
+    node = find_node()
+    if not node: sys.exit('base station not found')
+    try:
+        return os.open(node, os.O_RDWR | os.O_NONBLOCK)
+    except OSError as e:
+        sys.exit(f'cannot open {node}: {e} (run the setup script)')
+
+
 def daemon():
     fd = None; seen = None; s = load(); applied_brightness = applied_buttons = None
     while True:
@@ -160,6 +247,28 @@ def main():
                           'service': svc}))
     elif cmd == 'status' and len(a) == 1:
         print(load(), '| dock:', find_node() or 'not found')
+    elif cmd == 'audio' and a[1:] in ([], ['--json']):
+        import json
+        fd = open_dock()
+        try:
+            st = audio_state(fd)
+        except (OSError, ValueError) as e:
+            st = {'error': str(e)}
+        os.close(fd)
+        print(json.dumps(st) if a[1:] else st)
+    elif cmd == 'audio-set' and len(a) > 1:
+        import json
+        changes = parse_changes(a[1:])
+        fd = open_dock()
+        try:
+            st = audio_set(fd, changes)
+        except (OSError, ValueError) as e:
+            sys.exit(f'not changed: {e}')
+        finally:
+            os.close(fd)
+        bad = [k for k, v in changes.items() if st.get(k) != v]
+        print(json.dumps(st))
+        if bad: sys.exit(f'dock reports different values for: {", ".join(bad)}')
     else:
         sys.exit(__doc__.strip())
 

@@ -1,7 +1,8 @@
 # HyperX Cloud Alpha 2 Dock
 
-An Omarchy bar widget for the lighting on the **HyperX Cloud Alpha 2 Wireless** base station: ring colour, ring
-brightness, button colour and button brightness, without NGENUITY.
+An Omarchy bar widget for the **HyperX Cloud Alpha 2 Wireless** base station, without NGENUITY: a labelled drawing
+of the dock with working controls (volume, mic mute, mic volume, mic monitoring, game/chat balance, headphone mute,
+play/pause, battery), plus its lighting (ring colour and brightness, button colour and brightness).
 
 > [!IMPORTANT]
 > **This is ONLY for the HyperX Cloud Alpha 2 Wireless base station** (the dock that ships with the headset,
@@ -22,9 +23,28 @@ Not affiliated with HyperX or HP. The protocol was reverse-engineered (see [PROT
 ## What it does
 
 - **Bar:** a small ring in the current ring colour. Click it for the panel. Middle-click toggles the ring off and on.
-- **Ring:** a colour (presets, your theme accent, or any hex code), off, or the dock's own rainbow, plus brightness.
-- **Buttons:** a colour, off, or the dock's own six colours, plus brightness.
-- Changes made from the command line (`hyperx-ring`, below) show up in the panel within a few seconds.
+
+**Dock tab:** the base station drawn with its real ring and key colours, each key labelled, and a tooltip saying what
+the physical key does. Clicking does the same job from the desktop:
+
+| Key on the dock | What the real key does | In the panel |
+|---|---|---|
+| Knob | turn = headset volume, press = mic mute | volume slider; click the knob's centre to mute the mic |
+| Top-left (mic) | press, then turn the knob: mic volume | mic volume slider |
+| Top-middle (controller/chat) | press, then turn the knob: game/chat balance; hold = centre | balance slider + Centre |
+| Top-right (mic + headset) | press, then turn the knob: mic monitoring level; hold = on/off | on/off switch + level |
+| Bottom-left (speaker) | mute / unmute the headphones | toggles headphone mute (key shows "Muted") |
+| Bottom-middle (EQ) | press, then turn the knob: hardware EQ preset 1-3 | note only: no audible difference on Linux in testing |
+| Bottom-right (play/pause) | play / pause | plays / pauses your media player (MPRIS) |
+
+While a level changes (a slider here or the knob on your desk), the drawn ring turns into a level meter and the
+centre shows the percentage, like the dock. The panel follows the real dock every 2 seconds while it's open, and the
+header shows headset status and battery. All levels are 0-20 on the dock (shown as 0-100 %).
+
+**Lighting tab:** ring colour (presets, your theme accent, or any hex code), off, or the dock's own rainbow, plus
+brightness; button colour, off, or the dock's own six colours, plus brightness.
+
+Changes made from the command line (`hyperx-ring`, below) show up in the panel within a few seconds.
 
 ## How it works, and why there is a service
 
@@ -82,7 +102,13 @@ python3 $H buttons 00ff00          # button colour (or: off, default)
 python3 $H brightness 128          # ring brightness 0-255
 python3 $H button-brightness 40    # button brightness 0-100 %
 python3 $H status
+python3 $H audio                   # headset, battery and audio settings (read only)
+python3 $H audio-set mic_volume=19 sidetone=1   # mic_mute, mic_volume, sidetone, sidetone_level,
+                                   # chat (-5..5), headphone_mute, volume; levels 0-20
 ```
+
+`audio-set` changes settings the way NGENUITY does: it reads the dock's 12-byte audio block, changes only the values
+you name, writes the block back and reads it again to check. Values outside the measured ranges are refused.
 
 ## Remove
 
