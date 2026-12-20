@@ -43,7 +43,7 @@ Panel {
   visible: dock
   readonly property string lastColour: isHex(setting("lastColour", "")) ? setting("lastColour", "") : "ff0000"
 
-  readonly property color fg: bar && bar.foreground ? bar.foreground : (Color.foreground || "#e0e0e0")
+  readonly property color fg: bar && bar.foreground ? bar.foreground : (Commons.Color.foreground || "#e0e0e0")
   readonly property string fontFamily: bar && bar.fontFamily ? bar.fontFamily : Style.font.family
   readonly property color dim: Qt.darker(fg, 1.4)
 
@@ -60,7 +60,7 @@ Panel {
     function two(v) { var h = Math.round(Math.max(0, Math.min(1, v)) * 255).toString(16); return h.length < 2 ? "0" + h : h }
     return two(c.r) + two(c.g) + two(c.b)
   }
-  readonly property string accentHex: hexOf(Color.accent)
+  readonly property string accentHex: hexOf(Commons.Color.accent)
 
   // ---- Dock tab: headset/audio state, as last read from `hyperx-ring audio --json` ----
   // Every level is 0-20 on the dock (measured on its own knob); chat is -5 (all game) .. 5 (all chat).
