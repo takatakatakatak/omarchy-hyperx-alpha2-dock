@@ -4,6 +4,12 @@ An Omarchy bar widget for the **HyperX Cloud Alpha 2 Wireless** base station, wi
 of the dock with working controls (volume, mic mute, mic volume, mic monitoring, game/chat balance, headphone mute,
 play/pause, battery), plus its lighting (ring colour and brightness, button colour and brightness).
 
+| Dock | Lighting |
+|---|---|
+| ![Dock tab: a drawing of the base station with its live ring and key colours, and the volume slider](docs/dock.png) | ![Lighting tab: ring colour, button colours and brightness](docs/lighting.png) |
+
+**On Windows?** The same controls as a tray app: [hyperx-alpha2-dock-windows](https://github.com/takatakatakatak/hyperx-alpha2-dock-windows).
+
 > [!IMPORTANT]
 > **This is ONLY for the HyperX Cloud Alpha 2 Wireless base station** (the dock that ships with the headset,
 > USB `03f0:08be`). It does not work with any other HyperX headset, dongle, keyboard or mouse, including other
@@ -19,6 +25,15 @@ lsusb | grep 03f0:08be
 You should see `HP, Inc HyperX Cloud Alpha 2 Wireless Controller`.
 
 Not affiliated with HyperX or HP. The protocol was reverse-engineered (see [PROTOCOL.md](PROTOCOL.md)); use at your own risk.
+
+> [!NOTE]
+> **This replaces NGENUITY; it is not meant to run alongside it.** NGENUITY is Windows-only, so on Linux there is
+> nothing to uninstall, but don't run it in a Windows VM with the base station passed through while this is set up:
+> both would stream frames to the ring.
+>
+> It is deliberately small: the base station's core controls in one bar widget. **Not included:** spatial /
+> surround sound, EQ editing, mic effects such as noise reduction, key remapping and macros, firmware updates, and
+> other HyperX devices.
 
 ## What it does
 
