@@ -203,8 +203,8 @@ def audio_set(fd, changes):
     """Read-modify-write of the audio block. Call inside audio_transaction(). If the dock reports a change of its own
     (knob or key) while the block is being written, the write may have undone it: put that value back and write again.
     Returns (state, unconfirmed): the state as re-read from the dock, and the fields that could not be confirmed.
-    Every 60 01 writes the whole block, so the whole block is checked: each byte must read back as written, unless
-    the dock reported a change to it after the last write (then the dock's newer value is the right one)."""
+    Every 60 01 writes the whole block, so the whole block is checked: each byte must read back as written, or, if
+    the dock reported a change to it after the last write, as the dock's latest reported value."""
     b = read_block(fd)
     if b is None: raise OSError('no reply to 60 02')
     mine = set()
@@ -239,7 +239,9 @@ def audio_set(fd, changes):
     after = read_block(fd, events=late)
     if after is None: raise OSError('no reply to 60 02 after the write')
     newer = dock_changes(late)                    # changes the dock reported after the last write
-    unconfirmed = {FIELD[i] for i in FIELD if i not in newer and after[i] != b[i]}
+    # Each byte must read back as the newest value known for it: the dock's latest report if it sent one after the
+    # last write, else what was written. A late report never exempts a byte that contradicts it.
+    unconfirmed = {FIELD[i] for i in FIELD if after[i] != newer.get(i, b[i])}
     if not reconciled:                            # the dock kept reporting changes: the last write may have undone one
         unconfirmed |= {FIELD[i] for i in missed if i not in newer}
     return audio_state(fd, after), sorted(unconfirmed)
