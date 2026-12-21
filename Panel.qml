@@ -166,10 +166,12 @@ Panel {
     }
   }
 
-  // Toggles flip the dock's confirmed value, and wait for the dock before they can be pressed again.
-  function toggleMicMute() { if (!audioBusy("mic_mute")) setAudio("mic_mute", micMute ? 0 : 1) }
-  function toggleHeadphoneMute() { if (!audioBusy("headphone_mute")) setAudio("headphone_mute", headphoneMute ? 0 : 1) }
-  function toggleMonitor() { if (!audioBusy("sidetone")) setAudio("sidetone", monitorOn ? 0 : 1) }
+  // Toggles flip the dock's confirmed value, and wait for the dock before they can be pressed again. While the
+  // last read failed (audioLoaded false) the state is unknown: nothing shows as muted or unmuted, and toggles wait.
+  function canToggle(key) { return audioLoaded && !audioBusy(key) }
+  function toggleMicMute() { if (canToggle("mic_mute")) setAudio("mic_mute", micMute ? 0 : 1) }
+  function toggleHeadphoneMute() { if (canToggle("headphone_mute")) setAudio("headphone_mute", headphoneMute ? 0 : 1) }
+  function toggleMonitor() { if (canToggle("sidetone")) setAudio("sidetone", monitorOn ? 0 : 1) }
 
   // Play/pause: straight to the desktop's media player over MPRIS (what the dock's green key does via the PC).
   function mediaPlayer() {
@@ -567,8 +569,8 @@ Panel {
                 id: monSwitch
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
-                checked: root.monitorOn
-                busy: root.audioBusy("sidetone")
+                checked: root.audioLoaded && root.monitorOn
+                busy: !root.canToggle("sidetone")
                 foreground: root.fg
                 onToggled: root.toggleMonitor()
               }
@@ -576,7 +578,7 @@ Panel {
             LevelSlider {
               label: strings.t("ctl.monitorLevel")
               value: root.monitorLevel
-              enabled: root.monitorOn
+              enabled: root.audioLoaded && root.monitorOn
               opacity: enabled ? 1 : 0.45
               onMoving: function(v) { root.showLevel(v) }
               onReleased: function(v) { root.showLevel(v); root.monitorLevel = v; root.setAudio("sidetone_level", v) }
@@ -741,9 +743,10 @@ Panel {
           visible: !root.meterShown
           anchors.centerIn: parent
           textFormat: Text.PlainText
-          text: root.micMute ? "󰍭" : "󰍬"
-          color: root.micMute ? "#ff3b30" : "#d6d6d6"
-          opacity: root.audioBusy("mic_mute") ? 0.4 : 1    // waiting for the dock to confirm
+          // Unknown (last read failed): a plain grey mic, neither muted nor live. Pending: dimmed.
+          text: root.audioLoaded && root.micMute ? "󰍭" : "󰍬"
+          color: !root.audioLoaded ? "#8a8a8a" : root.micMute ? "#ff3b30" : "#d6d6d6"
+          opacity: !root.canToggle("mic_mute") ? 0.4 : 1
           font.family: root.fontFamily
           font.pixelSize: Style.font.display
         }
@@ -758,7 +761,7 @@ Panel {
 
         PanelToolTip {
           visible: centreMouse.containsMouse
-          text: strings.t(root.micMute ? "knob.tipMuted" : "knob.tip")
+          text: !root.audioLoaded ? strings.t("meta.loading") : strings.t(root.micMute ? "knob.tipMuted" : "knob.tip")
           fontFamily: root.fontFamily
         }
       }
@@ -794,7 +797,7 @@ Panel {
     property string icon: ""
     property color tint: "#888888"
     readonly property bool selected: root.selectedKey === keyId
-    readonly property bool lit: keyId === "mute" && root.headphoneMute
+    readonly property bool lit: keyId === "mute" && root.audioLoaded && root.headphoneMute
 
     width: Style.space(66)
     height: keyCap.height + Style.space(4) + keyLabel.height
@@ -805,7 +808,7 @@ Panel {
       height: Style.space(42)
       radius: Style.space(6)
       color: key.tint
-      opacity: key.keyId === "mute" && root.audioBusy("headphone_mute") ? 0.5
+      opacity: key.keyId === "mute" && !root.canToggle("headphone_mute") ? 0.5
                : keyMouse.containsMouse || key.selected || key.lit ? 1 : 0.82
       border.width: key.selected || key.lit ? Style.space(2) : 0
       border.color: key.lit ? "#ff3b30" : "#ffffff"

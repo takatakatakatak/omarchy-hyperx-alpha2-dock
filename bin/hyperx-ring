@@ -167,8 +167,8 @@ def query(fd, packet, reply, timeout=0.8, events=None):
     return None
 
 
-def read_block(fd):
-    r = query(fd, (0x60, 0x02), (0x61, 0x02))
+def read_block(fd, events=None):
+    r = query(fd, (0x60, 0x02), (0x61, 0x02), events=events)
     if not r: return None
     b = bytearray(r[4:16])
     for name, (i, lo, hi) in BLOCK.items():       # refuse to work from a block that doesn't look like one
@@ -176,13 +176,14 @@ def read_block(fd):
     return b
 
 
-def audio_state(fd):
+def audio_state(fd, block=None):
+    """Headset link, battery and the audio block (`block`: one just read, instead of reading it again)."""
     out = {'connected': None, 'battery': None, 'charging': None}
     r = query(fd, (0x52, 0x01), (0x53, 0x01))
     if r: out['connected'] = r[2] == 1
     r = query(fd, (0x50, 0x02), (0x51, 0x02), 0.5)
     if r and r[2] <= 100: out['battery'], out['charging'] = r[2], r[3] == 1
-    b = read_block(fd)
+    b = block if block is not None else read_block(fd)
     if b is None: return out
     out.update({'mic_mute': b[0], 'mic_volume': b[1], 'sidetone': b[4], 'sidetone_level': b[5],
                 'chat': b[8] - 0x80, 'headphone_mute': 1 - b[9], 'volume': b[10], 'eq': b[11]})
@@ -193,9 +194,17 @@ def is_60_01_ack(r):
     return len(r) >= 16 and r[0] == 0xFF and r[14:16] == b'\x60\x01'
 
 
+# Block index -> the audio_state field it shows as.
+FIELD = {0: 'mic_mute', 1: 'mic_volume', 4: 'sidetone', 5: 'sidetone_level', 8: 'chat', 9: 'headphone_mute',
+         10: 'volume', 11: 'eq'}
+
+
 def audio_set(fd, changes):
     """Read-modify-write of the audio block. Call inside audio_transaction(). If the dock reports a change of its own
-    (knob or key) while the block is being written, the write may have undone it: put that value back and write again."""
+    (knob or key) while the block is being written, the write may have undone it: put that value back and write again.
+    Returns (state, unconfirmed): the state as re-read from the dock, and the fields that could not be confirmed.
+    Every 60 01 writes the whole block, so the whole block is checked: each byte must read back as written, unless
+    the dock reported a change to it after the last write (then the dock's newer value is the right one)."""
     b = read_block(fd)
     if b is None: raise OSError('no reply to 60 02')
     mine = set()
@@ -205,20 +214,35 @@ def audio_set(fd, changes):
         else: i = BLOCK[k][0]; b[i] = v
         mine.add(i)
     ranges = {i: (lo, hi) for i, lo, hi in BLOCK.values()}
-    for _ in range(3):
-        events = []
-        ack = query(fd, (0x60, 0x01, *b), is_60_01_ack, events=events)
-        if not ack or ack[1] != 1: raise OSError('dock did not accept 60 01')
-        missed = {}
+
+    def dock_changes(events):
+        out = {}
         for e in events:
             if e[1] in EVENTS:
                 i, conv = EVENTS[e[1]]
                 v = conv(e[2])
-                if i not in mine and ranges[i][0] <= v <= ranges[i][1] and b[i] != v: missed[i] = v
-        if not missed: break
+                if ranges[i][0] <= v <= ranges[i][1]: out[i] = v      # the latest report per field wins
+        return out
+
+    reconciled = False
+    for _ in range(3):
+        events = []
+        ack = query(fd, (0x60, 0x01, *b), is_60_01_ack, events=events)
+        if not ack or ack[1] != 1: raise OSError('dock did not accept 60 01')
+        missed = {i: v for i, v in dock_changes(events).items() if i not in mine and b[i] != v}
+        if not missed:
+            reconciled = True
+            break
         for i, v in missed.items(): b[i] = v
     time.sleep(0.15)
-    return audio_state(fd)
+    late = []
+    after = read_block(fd, events=late)
+    if after is None: raise OSError('no reply to 60 02 after the write')
+    newer = dock_changes(late)                    # changes the dock reported after the last write
+    unconfirmed = {FIELD[i] for i in FIELD if i not in newer and after[i] != b[i]}
+    if not reconciled:                            # the dock kept reporting changes: the last write may have undone one
+        unconfirmed |= {FIELD[i] for i in missed if i not in newer}
+    return audio_state(fd, after), sorted(unconfirmed)
 
 
 SETTABLE = {'mic_mute': (0, 1), 'mic_volume': (0, 20), 'sidetone': (0, 1), 'sidetone_level': (0, 20),
@@ -327,14 +351,15 @@ def main():
         fd = open_dock()
         try:
             with audio_transaction():
-                st = audio_set(fd, changes)
+                st, unconfirmed = audio_set(fd, changes)
         except (OSError, ValueError) as e:
             sys.exit(f'not changed: {e}')
         finally:
             os.close(fd)
         bad = [k for k, v in changes.items() if st.get(k) != v]
-        print(json.dumps(st))
+        print(json.dumps(st))                     # always the dock's state as re-read, confirmed or not
         if bad: sys.exit(f'dock reports different values for: {", ".join(bad)}')
+        if unconfirmed: sys.exit(f'not confirmed (the dock changed during the write): {", ".join(unconfirmed)}')
     else:
         sys.exit(__doc__.strip())
 
